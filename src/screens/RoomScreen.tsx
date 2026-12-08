@@ -52,7 +52,7 @@ export default function RoomScreen({ profile, roomId, onLeave, onProfileChange }
     setParticipants(p);
     setMessages(m);
     setLoading(false);
-    if (p.length && !giftTargets.includes(giftTarget)) {
+    if (p.length && !p.some((x) => x.userId === giftTarget)) {
       const firstSpeaker = p.find((x) => x.userId !== profile.id && x.role !== 'listener');
       setGiftTarget(firstSpeaker?.userId ?? p.find((x) => x.userId !== profile.id)?.userId ?? '');
     }
@@ -131,12 +131,11 @@ export default function RoomScreen({ profile, roomId, onLeave, onProfileChange }
     }
     setBusy(true);
     try {
-      const res = await api.sendGift(roomId, giftTarget, key);
+      await api.sendGift(roomId, giftTarget, key);
       const target = participants.find((p) => p.userId === giftTarget);
       notify(`${gift.emoji} ${gift.label} sent to ${target?.name ?? 'speaker'}`, 'gift');
       setGiftOpen(false);
       onProfileChange();
-      void res;
       await reload();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gift failed.', 'error');
