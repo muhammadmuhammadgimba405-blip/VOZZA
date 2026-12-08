@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, backendMode } from '../lib/api';
+import { api } from '../lib/api';
 import {
   COUNTRIES,
   formatGoldPrice,
@@ -18,6 +18,7 @@ export default function ProfileScreen({ profile, onProfileChange, onSignOut }: P
   const [name, setName] = useState(profile.displayName);
   const [country, setCountry] = useState(profile.country);
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   async function save() {
     setSaving(true);
@@ -32,10 +33,39 @@ export default function ProfileScreen({ profile, onProfileChange, onSignOut }: P
     }
   }
 
+  async function changeAvatar(file: File) {
+    setUploading(true);
+    try {
+      await api.uploadAvatar(file);
+      onProfileChange();
+      notify('Photo updated.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not upload photo.', 'error');
+    } finally {
+      setUploading(false);
+    }
+  }
+
   return (
     <div>
       <div className="card" style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
-        <Avatar name={profile.displayName} url={profile.avatarUrl} size={62} />
+        <div className="stack" style={{ alignItems: 'center', gap: 4 }}>
+          <Avatar name={profile.displayName} url={profile.avatarUrl} size={62} />
+          <label className="tiny muted" style={{ cursor: 'pointer' }} htmlFor="avatar-input">
+            {uploading ? 'Uploading…' : '📷 Change'}
+          </label>
+          <input
+            id="avatar-input"
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(event) => {
+              const picked = event.target.files?.[0];
+              event.target.value = '';
+              if (picked) void changeAvatar(picked);
+            }}
+          />
+        </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h2 style={{ margin: 0, fontSize: 19 }}>{profile.displayName}</h2>
           <div className="tiny muted" style={{ wordBreak: 'break-all' }}>
@@ -105,9 +135,7 @@ export default function ProfileScreen({ profile, onProfileChange, onSignOut }: P
       </div>
       <div className="card">
         <p className="tiny muted" style={{ margin: 0, lineHeight: 1.7 }}>
-          Backend: {backendMode === 'supabase' ? 'your Supabase project' : 'this device only (demo mode)'}.
-          {backendMode === 'demo' &&
-            ' Add your Supabase URL and anon key in Settings → Environment variables to sync rooms, chat and videos for everyone.'}
+          Backend: your Supabase project — auth, database, private storage and realtime.
         </p>
         <button
           className="btn btn-ghost btn-block"

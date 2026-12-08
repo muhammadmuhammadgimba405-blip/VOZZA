@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { countryFlag, type Challenge, type Profile } from '../lib/types';
 import { Avatar, EmptyState, Spinner, useToast } from '../components/ui';
@@ -20,6 +20,12 @@ export default function ChallengesScreen({ profile, country }: Props) {
   const [challenges, setChallenges] = useState<Challenge[]>([]);
   const [loading, setLoading] = useState(true);
   const [playing, setPlaying] = useState<string | null>(null);
+  const [recordingId, setRecordingId] = useState<string | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const chunks = useRef<Blob[]>([]);
+  const ticker = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -35,6 +41,70 @@ export default function ChallengesScreen({ profile, country }: Props) {
     setLoading(true);
     void load();
   }, [load]);
+
+  useEffect(() => {
+    return () => {
+      if (ticker.current) window.clearInterval(ticker.current);
+      const rec = recorder.current;
+      if (rec && rec.state !== 'inactive') rec.stop();
+    };
+  }, []);
+
+  function clearTicker() {
+    if (ticker.current) {
+      window.clearInterval(ticker.current);
+      ticker.current = null;
+    }
+  }
+
+  async function startRecording(challengeId: string) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      chunks.current = [];
+      rec.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.current.push(event.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunks.current, { type: 'audio/webm' });
+        chunks.current = [];
+        if (blob.size > 0) void submitEntry(challengeId, blob);
+      };
+      recorder.current = rec;
+      rec.start();
+      setRecordingId(challengeId);
+      setElapsed(0);
+      clearTicker();
+      ticker.current = window.setInterval(() => {
+        setElapsed((prev) => (prev + 1 >= MAX_SECONDS ? MAX_SECONDS : prev + 1));
+      }, 1000);
+    } catch {
+      notify('Microphone permission is needed to record an entry.', 'error');
+    }
+  }
+
+  function stopRecording() {
+    clearTicker();
+    setRecordingId(null);
+    const rec = recorder.current;
+    recorder.current = null;
+    if (rec && rec.state !== 'inactive') rec.stop();
+  }
+
+  async function submitEntry(challengeId: string, blob: Blob) {
+    setSubmitting(challengeId);
+    try {
+      const entryId = await api.joinChallenge(challengeId);
+      await api.uploadEntryAudio(entryId, blob);
+      notify('Entry submitted! Share the challenge to collect votes.', 'success');
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not submit your entry.', 'error');
+    } finally {
+      setSubmitting(null);
+    }
+  }
 
   async function join(challengeId: string) {
     try {
@@ -139,14 +209,35 @@ export default function ChallengesScreen({ profile, country }: Props) {
                   </div>
                 )}
 
-                <button
-                  className="btn btn-primary btn-block"
-                  style={{ marginTop: 12 }}
-                  onClick={() => void join(challenge.id)}
-                  disabled={joined}
-                >
-                  {joined ? '✓ You joined this challenge' : 'Join challenge'}
-                </button>
+                <div className="row" style={{ marginTop: 12, gap: 8 }}>
+                  <button
+                    className="btn btn-primary"
+                    style={{ flex: 1 }}
+                    onClick={() =>
+                      recordingId === challenge.id
+                        ? stopRecording()
+                        : void startRecording(challenge.id)
+                    }
+                    disabled={joined || submitting === challenge.id}
+                  >
+                    {submitting === challenge.id
+                      ? 'Uploading…'
+                      : recordingId === challenge.id
+                        ? `⏹ Stop & submit (${MAX_SECONDS - elapsed}s)`
+                        : joined
+                          ? '✓ You joined this challenge'
+                          : '🎤 Record & join'}
+                  </button>
+                  {!joined && recordingId !== challenge.id && (
+                    <button
+                      className="btn"
+                      onClick={() => void join(challenge.id)}
+                      disabled={submitting === challenge.id}
+                    >
+                      Join only
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -156,7 +247,8 @@ export default function ChallengesScreen({ profile, country }: Props) {
       <div className="banner" style={{ marginTop: 16 }}>
         <span aria-hidden="true">💡</span>
         <span>
-          Entries are recorded in a voice room — open a room, tap Talk, and record your entry.
+          Record up to 20 seconds right here. Your voice goes to your private Supabase bucket and
+          plays only through short-lived signed links.
         </span>
       </div>
     </div>
