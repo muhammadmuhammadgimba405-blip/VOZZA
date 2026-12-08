@@ -23,7 +23,9 @@ export default function VideosScreen({ profile, country }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [caption, setCaption] = useState('');
-  const [progress, setProgress] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
+  const posterToken = useRef(0);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [broken, setBroken] = useState<Record<string, boolean>>({});
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -65,6 +67,63 @@ export default function VideosScreen({ profile, country }: Props) {
     return () => observer.disconnect();
   }, [videos.length]);
 
+  /*
+   * Read one frame off the chosen clip and return a small JPEG data URL. Used as the
+   * poster so the feed shows a real thumbnail instantly instead of a black box.
+   */
+  function grabPoster(src: string): Promise<string | null> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const video = document.createElement('video');
+      const finish = (value: string | null) => {
+        if (settled) return;
+        settled = true;
+        video.removeAttribute('src');
+        resolve(value);
+      };
+      video.src = src;
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.onloadeddata = () => {
+        try {
+          video.currentTime = Math.min(1, (video.duration || 1) / 3);
+        } catch {
+          finish(null);
+        }
+      };
+      video.onseeked = () => {
+        try {
+          const sourceWidth = video.videoWidth || 640;
+          const width = Math.min(640, sourceWidth);
+          const height = Math.max(
+            1,
+            Math.round((video.videoHeight || 360) * (width / sourceWidth)),
+          );
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return finish(null);
+          ctx.drawImage(video, 0, 0, width, height);
+          finish(canvas.toDataURL('image/jpeg', 0.6));
+        } catch {
+          finish(null);
+        }
+      };
+      video.onerror = () => finish(null);
+      window.setTimeout(() => finish(null), 6000);
+    });
+  }
+
+  function resetPicker() {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(null);
+    setPosterDataUrl(null);
+    setFile(null);
+    setCaption('');
+  }
+
   function pickFile(next: File | null) {
     if (!next) return;
     if (!next.type.startsWith('video/')) {
@@ -76,33 +135,35 @@ export default function VideosScreen({ profile, country }: Props) {
       return;
     }
     if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const url = URL.createObjectURL(next);
     setFile(next);
-    setPreviewUrl(URL.createObjectURL(next));
+    setPreviewUrl(url);
+    setPosterDataUrl(null);
+    const token = ++posterToken.current;
+    void grabPoster(url).then((dataUrl) => {
+      if (token === posterToken.current) setPosterDataUrl(dataUrl);
+    });
   }
 
   async function upload() {
     if (!file) return;
-    setProgress(0);
+    setBusy(true);
     try {
-      /* Upload in one request; the progress ticks show the user it is moving. */
-      const tick = window.setInterval(() => {
-        setProgress((p) => (p === null ? 0 : Math.min(90, p + 6)));
-      }, 220);
-      const created = await api.uploadVideo({ file, caption: caption.trim(), country });
-      window.clearInterval(tick);
-      setProgress(100);
+      const created = await api.uploadVideo({
+        file,
+        caption: caption.trim(),
+        country,
+        posterDataUrl,
+      });
       setVideos((prev) => [created, ...prev]);
       setActiveId(created.id);
       setUploadOpen(false);
-      setFile(null);
-      setCaption('');
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(null);
+      resetPicker();
       notify('Video published 🎬', 'success');
-      window.setTimeout(() => setProgress(null), 600);
     } catch (err) {
-      setProgress(null);
       notify(err instanceof Error ? err.message : 'Upload failed.', 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -151,6 +212,18 @@ export default function VideosScreen({ profile, country }: Props) {
                 <div className="video-fallback">
                   <span aria-hidden="true">🎞️</span>
                   <p>{video.caption || 'This video could not be loaded.'}</p>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() =>
+                      setBroken((prev) => {
+                        const next = { ...prev };
+                        delete next[video.id];
+                        return next;
+                      })
+                    }
+                  >
+                    Try again
+                  </button>
                 </div>
               ) : (
                 <video
@@ -199,7 +272,14 @@ export default function VideosScreen({ profile, country }: Props) {
               onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
             />
             {previewUrl ? (
-              <video src={previewUrl} className="preview" playsInline muted controls />
+              <video
+                src={previewUrl}
+                poster={posterDataUrl ?? undefined}
+                className="preview"
+                playsInline
+                muted
+                controls
+              />
             ) : (
               <div style={{ textAlign: 'center' }}>
                 <div style={{ fontSize: 28 }} aria-hidden="true">
@@ -230,19 +310,26 @@ export default function VideosScreen({ profile, country }: Props) {
             />
           </div>
 
-          {progress !== null && (
-            <div className="progress" aria-label="Upload progress">
-              <i style={{ width: `${progress}%` }} />
-            </div>
+          {busy && (
+            <p className="row tiny muted" style={{ margin: 0, gap: 8 }} aria-live="polite">
+              <Spinner />
+              {file ? `Uploading ${formatSize(file.size)} — keep this screen open.` : 'Uploading…'}
+            </p>
           )}
 
-          <button className="btn btn-primary btn-block" onClick={upload} disabled={!file || progress !== null}>
-            {progress !== null ? <Spinner /> : null} Publish
+          <button className="btn btn-primary btn-block" onClick={upload} disabled={!file || busy}>
+            {busy ? <Spinner /> : null} Publish
           </button>
           <p className="tiny muted" style={{ margin: 0, lineHeight: 1.6 }}>
             Videos play muted and only load as you scroll, so the feed stays fast on mobile data.
             {profile.country !== country ? ` You are posting to ${country}.` : ''}
           </p>
+          {api.mode === 'demo' && (
+            <p className="tiny muted" style={{ margin: 0, lineHeight: 1.6 }}>
+              Demo mode: videos stay on this device for this session. Connect Supabase to store
+              uploads in the cloud for everyone.
+            </p>
+          )}
         </div>
       </Modal>
     </div>
