@@ -1,13 +1,4 @@
-import { getSupabase, isSupabaseConfigured } from './supabaseClient';
-import {
-  CHANGE_EVENT,
-  getSessionUserId,
-  mutate,
-  newId,
-  nowIso,
-  readState,
-  setSessionUserId,
-} from './demoDb';
+import { getSupabase } from './supabaseClient';
 import type {
   Challenge,
   ChatMessage,
@@ -16,7 +7,7 @@ import type {
   Room,
   VideoItem,
 } from './types';
-import { AD_DAILY_LIMIT, AD_REWARD_GOLD, HOST_SHARE, giftByKey } from './types';
+import { giftByKey } from './types';
 
 export interface SignUpInput {
   email: string;
@@ -32,7 +23,7 @@ export interface CreateRoomInput {
 }
 
 export interface Backend {
-  mode: 'supabase' | 'demo';
+  mode: 'supabase';
   getSessionProfile(): Promise<Profile | null>;
   signIn(email: string, password: string): Promise<Profile>;
   signUp(input: SignUpInput): Promise<{ profile: Profile | null; needsEmailConfirm: boolean }>;
@@ -64,14 +55,11 @@ export interface Backend {
   toggleVideoLike(videoId: string): Promise<void>;
 
   listChallenges(country: string): Promise<Challenge[]>;
-  joinChallenge(challengeId: string): Promise<void>;
+  joinChallenge(challengeId: string): Promise<string>;
+  uploadEntryAudio(entryId: string, audio: Blob): Promise<void>;
   toggleEntryLike(entryId: string): Promise<void>;
 
   subscribe(roomId: string, onChange: () => void): () => void;
-}
-
-function shareOf(gold: number): number {
-  return Math.floor(gold * HOST_SHARE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -80,10 +68,18 @@ function shareOf(gold: number): number {
 
 type Row = Record<string, unknown>;
 
-function mapProfile(row: Row): Profile {
+/** Column list without `email`: the database hides that column from clients. */
+const PROFILE_COLS =
+  'id, username, display_name, country, avatar_url, gold, earnings_gold, created_at';
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function mapProfile(row: Row, email = ''): Profile {
   return {
     id: String(row.id),
-    email: String(row.email ?? ''),
+    email: email || String(row.email ?? ''),
     username: String(row.username ?? ''),
     displayName: String(row.display_name ?? row.username ?? 'VOZZA user'),
     country: String(row.country ?? 'WORLDWIDE'),
@@ -142,17 +138,29 @@ function matchesCountry(availability: string[], country: string): boolean {
 function createSupabaseBackend(): Backend {
   const sb = () => getSupabase();
 
-  async function loadProfile(userId: string): Promise<Profile | null> {
-    const { data, error } = await sb().from('profiles').select('*').eq('id', userId).maybeSingle();
+  /** Media lives in PRIVATE buckets, so every file is read through a signed URL. */
+  async function signedUrl(bucket: string, path: string | null): Promise<string | null> {
+    if (!path) return null;
+    const { data, error } = await sb().storage.from(bucket).createSignedUrl(path, 60 * 60 * 6);
+    if (error) return null;
+    return data?.signedUrl ?? null;
+  }
+
+  async function loadProfile(userId: string, email = ''): Promise<Profile | null> {
+    const { data, error } = await sb()
+      .from('profiles')
+      .select(PROFILE_COLS)
+      .eq('id', userId)
+      .maybeSingle();
     if (error) throw new Error(error.message);
-    return data ? mapProfile(data as Row) : null;
+    return data ? mapProfile(data as Row, email) : null;
   }
 
   async function ensureProfile(): Promise<Profile | null> {
     const { data } = await sb().auth.getUser();
     const user = data.user;
     if (!user) return null;
-    const existing = await loadProfile(user.id);
+    const existing = await loadProfile(user.id, user.email ?? '');
     if (existing) return existing;
 
     const meta = (user.user_metadata ?? {}) as Record<string, string>;
@@ -168,10 +176,10 @@ function createSupabaseBackend(): Backend {
         country: meta.country || 'WORLDWIDE',
         gold: 50,
       })
-      .select('*')
+      .select(PROFILE_COLS)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return inserted ? mapProfile(inserted as Row) : null;
+    return inserted ? mapProfile(inserted as Row, user.email ?? '') : null;
   }
 
   return {
@@ -220,10 +228,10 @@ function createSupabaseBackend(): Backend {
         .from('profiles')
         .update(update)
         .eq('id', auth.user.id)
-        .select('*')
+        .select(PROFILE_COLS)
         .maybeSingle();
       if (error) throw new Error(error.message);
-      return data ? mapProfile(data as Row) : null;
+      return data ? mapProfile(data as Row, auth.user.email ?? '') : null;
     },
 
     async listRooms(country) {
@@ -378,13 +386,12 @@ function createSupabaseBackend(): Backend {
       if (error) throw new Error(error.message);
     },
 
-    async sendGift(roomId, toUserId, giftKey) {
+    async sendGift(roomId, _toUserId, giftKey) {
       const gift = giftByKey(giftKey);
+      /* The price comes from voz_gift_catalog in the database, never from the client. */
       const { data, error } = await sb().rpc('voz_send_gift', {
         p_room_id: roomId,
-        p_to_user: toUserId,
         p_gift_key: gift.key,
-        p_gold: gift.gold,
       });
       if (error) throw new Error(error.message);
       const row = Array.isArray(data) ? data[0] : data;
@@ -414,21 +421,27 @@ function createSupabaseBackend(): Backend {
           .eq('user_id', auth.user.id);
         liked = new Set((likes ?? []).map((l) => String((l as Row).video_id)));
       }
-      const videos: VideoItem[] = (data ?? []).map((r) => {
-        const row = r as Row;
-        return {
-          id: String(row.id),
-          userId: String(row.user_id),
-          name: String(row.name ?? 'VOZZA creator'),
-          caption: String(row.caption ?? ''),
-          country: String(row.country ?? 'WORLDWIDE'),
-          url: String(row.public_url ?? ''),
-          posterUrl: (row.poster_url as string | null) ?? null,
-          likes: Number(row.likes ?? 0),
-          likedByMe: liked.has(String(row.id)),
-          createdAt: String(row.created_at ?? nowIso()),
-        };
-      });
+      const videos: VideoItem[] = await Promise.all(
+        (data ?? []).map(async (r) => {
+          const row = r as Row;
+          const [videoUrl, posterUrl] = await Promise.all([
+            signedUrl('videos', (row.storage_path as string | null) ?? null),
+            signedUrl('posters', (row.poster_path as string | null) ?? null),
+          ]);
+          return {
+            id: String(row.id),
+            userId: String(row.user_id),
+            name: String(row.name ?? 'VOZZA creator'),
+            caption: String(row.caption ?? ''),
+            country: String(row.country ?? 'WORLDWIDE'),
+            url: videoUrl ?? String(row.public_url ?? ''),
+            posterUrl: posterUrl ?? ((row.poster_url as string | null) ?? null),
+            likes: Number(row.likes ?? 0),
+            likedByMe: liked.has(String(row.id)),
+            createdAt: String(row.created_at ?? nowIso()),
+          };
+        }),
+      );
       const filtered = videos.filter((v) => v.country === country || v.country === 'WORLDWIDE');
       return filtered.length ? filtered : videos;
     },
@@ -446,22 +459,19 @@ function createSupabaseBackend(): Backend {
         contentType: file.type || 'video/mp4',
       });
       if (upErr) throw new Error(upErr.message);
-      const { data: pub } = sb().storage.from('videos').getPublicUrl(path);
-      /* The poster frame is a small JPEG so the feed paints a thumbnail before the
-         video decodes — no black box, and far less data than preloading the clip. */
-      let posterUrl: string | null = null;
+      /* The poster frame is a small JPEG in its own private bucket so the feed paints
+         a thumbnail before the video decodes — no black box. */
+      let posterPath: string | null = null;
       if (posterDataUrl) {
         try {
-          const posterPath = `${auth.user.id}/poster-${stamp}.jpg`;
+          const candidate = `${auth.user.id}/poster-${stamp}.jpg`;
           const posterBlob = await (await fetch(posterDataUrl)).blob();
-          const { error: posterErr } = await sb().storage.from('videos').upload(posterPath, posterBlob, {
+          const { error: posterErr } = await sb().storage.from('posters').upload(candidate, posterBlob, {
             cacheControl: '31536000',
             upsert: false,
             contentType: 'image/jpeg',
           });
-          if (!posterErr) {
-            posterUrl = sb().storage.from('videos').getPublicUrl(posterPath).data.publicUrl;
-          }
+          if (!posterErr) posterPath = candidate;
         } catch {
           /* A missing poster must never block the upload itself. */
         }
@@ -474,21 +484,25 @@ function createSupabaseBackend(): Backend {
           caption,
           country,
           storage_path: path,
-          public_url: pub.publicUrl,
-          poster_url: posterUrl,
+          poster_path: posterPath,
+          mime_type: file.type || 'video/mp4',
         })
         .select('*')
         .single();
       if (error) throw new Error(error.message);
       const row = data as Row;
+      const [videoUrl, posterUrl] = await Promise.all([
+        signedUrl('videos', path),
+        signedUrl('posters', posterPath),
+      ]);
       return {
         id: String(row.id),
         userId: String(row.user_id),
         name: String(row.name ?? 'VOZZA creator'),
         caption: String(row.caption ?? ''),
         country: String(row.country ?? 'WORLDWIDE'),
-        url: String(row.public_url ?? ''),
-        posterUrl: (row.poster_url as string | null) ?? null,
+        url: videoUrl ?? '',
+        posterUrl,
         likes: 0,
         likedByMe: false,
         createdAt: String(row.created_at ?? nowIso()),
@@ -516,20 +530,23 @@ function createSupabaseBackend(): Backend {
           .eq('user_id', auth.user.id);
         liked = new Set((likes ?? []).map((l) => String((l as Row).entry_id)));
       }
-      const challenges: Challenge[] = (data ?? []).map((raw) => {
+      const challenges: Challenge[] = await Promise.all((data ?? []).map(async (raw) => {
         const row = raw as Row;
-        const entries = ((row.challenge_entries as Row[] | null) ?? [])
-          .map((e) => ({
+        const entries = await Promise.all(
+          ((row.challenge_entries as Row[] | null) ?? []).map(async (e) => ({
             id: String(e.id),
             challengeId: String(e.challenge_id),
             userId: String(e.user_id),
             name: String(e.name ?? 'Singer'),
-            audioUrl: (e.audio_url as string | null) ?? null,
+            audioUrl:
+              (await signedUrl('voice', (e.audio_path as string | null) ?? null)) ??
+              ((e.audio_url as string | null) ?? null),
             likes: Number(e.likes ?? 0),
             likedByMe: liked.has(String(e.id)),
             createdAt: String(e.created_at ?? nowIso()),
-          }))
-          .sort((a, b) => b.likes - a.likes);
+          })),
+        );
+        entries.sort((a, b) => b.likes - a.likes);
         return {
           id: String(row.id),
           title: String(row.title ?? 'Voice challenge'),
@@ -539,7 +556,7 @@ function createSupabaseBackend(): Backend {
           endsAt: String(row.ends_at ?? nowIso()),
           entries,
         };
-      });
+      }));
       const filtered = challenges.filter(
         (c) => c.country === country || c.country === 'WORLDWIDE',
       );
@@ -550,10 +567,30 @@ function createSupabaseBackend(): Backend {
       const { data: auth } = await sb().auth.getUser();
       if (!auth.user) throw new Error('Sign in to join a challenge.');
       const profile = await ensureProfile();
-      const { error } = await sb().from('challenge_entries').insert({
-        challenge_id: challengeId,
-        user_id: auth.user.id,
-        name: profile?.displayName ?? 'Singer',
+      const { data, error } = await sb()
+        .from('challenge_entries')
+        .insert({
+          challenge_id: challengeId,
+          user_id: auth.user.id,
+          name: profile?.displayName ?? 'Singer',
+        })
+        .select('id')
+        .single();
+      if (error) throw new Error(error.message);
+      return String((data as Row).id);
+    },
+
+    async uploadEntryAudio(entryId, audio) {
+      const { data: auth } = await sb().auth.getUser();
+      if (!auth.user) throw new Error('Sign in to record an entry.');
+      const path = `${auth.user.id}/${entryId}.webm`;
+      const { error: upErr } = await sb()
+        .storage.from('voice')
+        .upload(path, audio, { cacheControl: '3600', upsert: true, contentType: 'audio/webm' });
+      if (upErr) throw new Error(upErr.message);
+      const { error } = await sb().rpc('voz_set_entry_audio', {
+        p_entry_id: entryId,
+        p_path: path,
       });
       if (error) throw new Error(error.message);
     },
