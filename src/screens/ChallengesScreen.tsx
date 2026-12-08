@@ -8,6 +8,8 @@ interface Props {
   country: string;
 }
 
+const MAX_SECONDS = 20;
+
 function daysLeft(endsAt: string): string {
   const diff = new Date(endsAt).getTime() - Date.now();
   if (Number.isNaN(diff)) return 'ending soon';
