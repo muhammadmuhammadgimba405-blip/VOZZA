@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
-import { join, extname, normalize } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
 
 const PORT = Number(process.env.PORT || 3000);
 const ROOT = join(process.cwd(), 'dist');
@@ -21,70 +21,83 @@ const MIME = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
 };
 
+/**
+ * Runtime config: the SPA reads Supabase credentials from here, so the same
+ * build works with whatever the hosting environment provides at start-up.
+ * Only public values (project URL + anon key) are ever exposed.
+ */
+function configScript() {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
+  const anon = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
+  const payload = { SUPABASE_URL: url, SUPABASE_ANON_KEY: anon };
+  return `window.__VOZZA_ENV__ = ${JSON.stringify(payload)};`;
+}
+
 const server = createServer(async (req, res) => {
+  const method = req.method || 'GET';
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' });
+    res.end('Method not allowed');
+    return;
+  }
+
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+
+  if (url.pathname === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, service: 'vozza', backend: configScript().includes('http') ? 'supabase' : 'demo' }));
+    return;
+  }
+
+  if (url.pathname === '/vozza-config.js') {
+    res.writeHead(200, {
+      'Content-Type': 'text/javascript; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(configScript());
+    return;
+  }
+
+  const requested = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');
+  let filePath = join(ROOT, requested);
+
+  if (!filePath.startsWith(ROOT)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  if (requested === '/' || requested === '') filePath = join(ROOT, 'index.html');
+
   try {
-    const url = new URL(req.url || '/', 'http://localhost');
-
-    if (url.pathname === '/healthz') {
-      res.writeHead(200, { 'content-type': 'text/plain' });
-      res.end('ok');
-      return;
-    }
-
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { 'content-type': 'text/plain' });
-      res.end('method not allowed');
-      return;
-    }
-
-    const clean = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');
-    let filePath = join(ROOT, clean);
-    if (clean.endsWith('/')) filePath = join(filePath, 'index.html');
-
-    let info = null;
-    try {
-      info = await stat(filePath);
-    } catch {
-      info = null;
-    }
-
-    if (!info || info.isDirectory()) {
-      filePath = join(ROOT, 'index.html');
-      try {
-        info = await stat(filePath);
-      } catch {
-        res.writeHead(404, { 'content-type': 'text/plain' });
-        res.end('not found');
-        return;
-      }
-    }
-
     const body = await readFile(filePath);
-    const ext = extname(filePath).toLowerCase();
-    const headers = {
-      'content-type': MIME[ext] || 'application/octet-stream',
-      'content-length': String(body.length),
-      'x-content-type-options': 'nosniff',
-      'referrer-policy': 'strict-origin-when-cross-origin',
-    };
-
-    if (url.pathname.startsWith('/assets/')) {
-      headers['cache-control'] = 'public, max-age=31536000, immutable';
-    } else {
-      headers['cache-control'] = 'no-cache';
-    }
-
-    res.writeHead(200, headers);
-    if (req.method === 'HEAD') res.end();
+    const type = MIME[extname(filePath).toLowerCase()] || 'application/octet-stream';
+    const immutable = filePath.includes(`${'assets'}/`);
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+    });
+    if (method === 'HEAD') res.end();
     else res.end(body);
-  } catch (err) {
-    res.writeHead(500, { 'content-type': 'text/plain' });
-    res.end('internal error');
+  } catch {
+    // SPA fallback: unknown routes render the app shell.
+    try {
+      const shell = await readFile(join(ROOT, 'index.html'));
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      if (method === 'HEAD') res.end();
+      else res.end(shell);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+    }
   }
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`VOZZA listening on 0.0.0.0:${PORT}`);
+  console.log(`VOZZA listening on http://0.0.0.0:${PORT}`);
 });
