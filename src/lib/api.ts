@@ -55,7 +55,12 @@ export interface Backend {
   claimAdGold(): Promise<{ gold: number; awarded: number }>;
 
   listVideos(country: string): Promise<VideoItem[]>;
-  uploadVideo(input: { file: File; caption: string; country: string }): Promise<VideoItem>;
+  uploadVideo(input: {
+    file: File;
+    caption: string;
+    country: string;
+    posterDataUrl?: string | null;
+  }): Promise<VideoItem>;
   toggleVideoLike(videoId: string): Promise<void>;
 
   listChallenges(country: string): Promise<Challenge[]>;
@@ -428,12 +433,13 @@ function createSupabaseBackend(): Backend {
       return filtered.length ? filtered : videos;
     },
 
-    async uploadVideo({ file, caption, country }) {
+    async uploadVideo({ file, caption, country, posterDataUrl }) {
       const { data: auth } = await sb().auth.getUser();
       if (!auth.user) throw new Error('Sign in to upload.');
       const profile = await ensureProfile();
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
-      const path = `${auth.user.id}/${Date.now()}-${safeName}`;
+      const stamp = Date.now();
+      const path = `${auth.user.id}/${stamp}-${safeName}`;
       const { error: upErr } = await sb().storage.from('videos').upload(path, file, {
         cacheControl: '31536000',
         upsert: false,
@@ -441,6 +447,25 @@ function createSupabaseBackend(): Backend {
       });
       if (upErr) throw new Error(upErr.message);
       const { data: pub } = sb().storage.from('videos').getPublicUrl(path);
+      /* The poster frame is a small JPEG so the feed paints a thumbnail before the
+         video decodes — no black box, and far less data than preloading the clip. */
+      let posterUrl: string | null = null;
+      if (posterDataUrl) {
+        try {
+          const posterPath = `${auth.user.id}/poster-${stamp}.jpg`;
+          const posterBlob = await (await fetch(posterDataUrl)).blob();
+          const { error: posterErr } = await sb().storage.from('videos').upload(posterPath, posterBlob, {
+            cacheControl: '31536000',
+            upsert: false,
+            contentType: 'image/jpeg',
+          });
+          if (!posterErr) {
+            posterUrl = sb().storage.from('videos').getPublicUrl(posterPath).data.publicUrl;
+          }
+        } catch {
+          /* A missing poster must never block the upload itself. */
+        }
+      }
       const { data, error } = await sb()
         .from('videos')
         .insert({
@@ -450,6 +475,7 @@ function createSupabaseBackend(): Backend {
           country,
           storage_path: path,
           public_url: pub.publicUrl,
+          poster_url: posterUrl,
         })
         .select('*')
         .single();
@@ -462,7 +488,7 @@ function createSupabaseBackend(): Backend {
         caption: String(row.caption ?? ''),
         country: String(row.country ?? 'WORLDWIDE'),
         url: String(row.public_url ?? ''),
-        posterUrl: null,
+        posterUrl: (row.poster_url as string | null) ?? null,
         likes: 0,
         likedByMe: false,
         createdAt: String(row.created_at ?? nowIso()),
@@ -829,7 +855,7 @@ function createDemoBackend(): Backend {
       return filtered.length ? filtered : list;
     },
 
-    async uploadVideo({ file, caption, country }) {
+    async uploadVideo({ file, caption, country, posterDataUrl }) {
       const user = requireUser();
       const url = URL.createObjectURL(file);
       const video: VideoItem = {
@@ -839,7 +865,7 @@ function createDemoBackend(): Backend {
         caption,
         country,
         url,
-        posterUrl: null,
+        posterUrl: posterDataUrl ?? null,
         likes: 0,
         likedByMe: false,
         createdAt: nowIso(),
