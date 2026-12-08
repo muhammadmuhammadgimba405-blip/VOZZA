@@ -324,12 +324,6 @@ export default function VideosScreen({ profile, country }: Props) {
             Videos play muted and only load as you scroll, so the feed stays fast on mobile data.
             {profile.country !== country ? ` You are posting to ${country}.` : ''}
           </p>
-          {api.mode === 'demo' && (
-            <p className="tiny muted" style={{ margin: 0, lineHeight: 1.6 }}>
-              Demo mode: videos stay on this device for this session. Connect Supabase to store
-              uploads in the cloud for everyone.
-            </p>
-          )}
         </div>
       </Modal>
     </div>

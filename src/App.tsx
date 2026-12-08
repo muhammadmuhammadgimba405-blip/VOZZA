@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, backendMode } from './lib/api';
+import { api } from './lib/api';
 import type { Profile } from './lib/types';
 import { Spinner, ToastProvider } from './components/ui';
 import AuthScreen from './screens/AuthScreen';
@@ -88,13 +88,7 @@ function Shell() {
           <span className="brand-mark small">🎙️</span>
           <strong style={{ letterSpacing: '0.14em', fontSize: 13 }}>VOZZA</strong>
         </div>
-        {backendMode === 'demo' ? (
-          <span className="pill" title="Connect Supabase to sync everyone">
-            demo
-          </span>
-        ) : (
-          <span className="pill pill-live">live</span>
-        )}
+        <span className="pill pill-live">live</span>
       </header>
 
       <main className="app-main">

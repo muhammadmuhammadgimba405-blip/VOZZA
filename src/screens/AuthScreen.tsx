@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, backendMode } from '../lib/api';
+import { api } from '../lib/api';
 import { COUNTRIES, type Profile } from '../lib/types';
 import { Spinner, useToast } from '../components/ui';
 
@@ -157,12 +157,6 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (p: Profile) => voi
 
         <p className="tiny muted" style={{ textAlign: 'center', marginTop: 14, lineHeight: 1.5 }}>
           Free to talk. Gifts are always optional.
-          {backendMode === 'demo' && (
-            <>
-              <br />
-              Demo mode: accounts and rooms are stored on this device until Supabase is connected.
-            </>
-          )}
         </p>
       </div>
     </div>

@@ -29,6 +29,7 @@ export interface Backend {
   signUp(input: SignUpInput): Promise<{ profile: Profile | null; needsEmailConfirm: boolean }>;
   signOut(): Promise<void>;
   updateProfile(patch: Partial<Pick<Profile, 'displayName' | 'country' | 'avatarUrl'>>): Promise<Profile | null>;
+  uploadAvatar(file: Blob): Promise<Profile | null>;
 
   listRooms(country: string): Promise<Room[]>;
   getRoom(roomId: string): Promise<Room | null>;
@@ -146,6 +147,12 @@ function createSupabaseBackend(): Backend {
     return data?.signedUrl ?? null;
   }
 
+  /** Profiles store the avatar's storage path; the UI needs a signed URL. */
+  async function withAvatar(profile: Profile | null): Promise<Profile | null> {
+    if (!profile?.avatarUrl || /^https?:/.test(profile.avatarUrl)) return profile;
+    return { ...profile, avatarUrl: (await signedUrl('avatars', profile.avatarUrl)) ?? null };
+  }
+
   async function loadProfile(userId: string, email = ''): Promise<Profile | null> {
     const { data, error } = await sb()
       .from('profiles')
@@ -153,7 +160,7 @@ function createSupabaseBackend(): Backend {
       .eq('id', userId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return data ? mapProfile(data as Row, email) : null;
+    return withAvatar(data ? mapProfile(data as Row, email) : null);
   }
 
   async function ensureProfile(): Promise<Profile | null> {
@@ -179,7 +186,7 @@ function createSupabaseBackend(): Backend {
       .select(PROFILE_COLS)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return inserted ? mapProfile(inserted as Row, user.email ?? '') : null;
+    return withAvatar(inserted ? mapProfile(inserted as Row, user.email ?? '') : null);
   }
 
   return {
@@ -231,7 +238,30 @@ function createSupabaseBackend(): Backend {
         .select(PROFILE_COLS)
         .maybeSingle();
       if (error) throw new Error(error.message);
-      return data ? mapProfile(data as Row, auth.user.email ?? '') : null;
+      return withAvatar(data ? mapProfile(data as Row, auth.user.email ?? '') : null);
+    },
+
+    async uploadAvatar(file) {
+      const { data: auth } = await sb().auth.getUser();
+      if (!auth.user) throw new Error('Sign in to change your photo.');
+      const ext = file.type === 'image/png' ? 'png' : 'jpg';
+      const path = `${auth.user.id}/avatar-${Date.now()}.${ext}`;
+      const { error: upErr } = await sb()
+        .storage.from('avatars')
+        .upload(path, file, {
+          upsert: true,
+          cacheControl: '3600',
+          contentType: file.type || 'image/jpeg',
+        });
+      if (upErr) throw new Error(upErr.message);
+      const { data, error } = await sb()
+        .from('profiles')
+        .update({ avatar_url: path })
+        .eq('id', auth.user.id)
+        .select(PROFILE_COLS)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return withAvatar(data ? mapProfile(data as Row, auth.user.email ?? '') : null);
     },
 
     async listRooms(country) {

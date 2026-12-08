@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, backendMode } from '../lib/api';
+import { api } from '../lib/api';
 import { COUNTRIES, countryFlag, countryLabel, type Profile, type Room } from '../lib/types';
 import { EmptyState, GoldPill, Modal, Spinner, useToast } from '../components/ui';
 
@@ -187,13 +187,6 @@ export default function DiscoverScreen({
       <button className="btn btn-primary btn-block" onClick={() => setCreating(true)}>
         + Create voice room
       </button>
-
-      {backendMode === 'demo' && (
-        <p className="tiny muted" style={{ marginTop: 12, lineHeight: 1.6 }}>
-          Demo mode is active. Connect your Supabase project to store rooms, messages and gifts for
-          every user worldwide.
-        </p>
-      )}
 
       <Modal open={creating} onClose={() => setCreating(false)} title="Create a voice room">
         <div className="stack">
