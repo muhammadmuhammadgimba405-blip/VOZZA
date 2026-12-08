@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './lib/api';
+import { isSupabaseConfigured } from './lib/supabaseClient';
 import type { Profile } from './lib/types';
 import { Spinner, ToastProvider } from './components/ui';
 import AuthScreen from './screens/AuthScreen';
@@ -75,6 +76,10 @@ function Shell() {
         <Spinner />
       </div>
     );
+  }
+
+  if (!isSupabaseConfigured) {
+    return <SetupScreen />;
   }
 
   if (!profile) {
